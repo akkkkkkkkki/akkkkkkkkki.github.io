@@ -1,3 +1,26 @@
+let libraryPromise;
+
+export function loadQrLibrary({ documentImpl = document, timeoutMs = 10000 } = {}) {
+  if (globalThis.qrcode) return Promise.resolve();
+  if (libraryPromise) return libraryPromise;
+  libraryPromise = new Promise((resolve, reject) => {
+    const script = documentImpl.createElement("script");
+    script.src = new URL("../vendor/qrcode-generator.js", import.meta.url).href;
+    script.async = true;
+    const timer = setTimeout(() => finish(new Error("二维码组件加载超时，请重试")), timeoutMs);
+    function finish(error) {
+      clearTimeout(timer);
+      script.onload = script.onerror = null;
+      script.remove();
+      if (error) reject(error); else resolve();
+    }
+    script.onload = () => finish(globalThis.qrcode ? null : new Error("二维码组件没有正确加载，请重试"));
+    script.onerror = () => finish(new Error("二维码组件加载失败，请重试"));
+    documentImpl.head.append(script);
+  }).finally(() => { libraryPromise = null; });
+  return libraryPromise;
+}
+
 export function drawQr(canvas, text, { size = 180, color = "#365c50", background = "#fffaf1" } = {}) {
   const qrcode = globalThis.qrcode;
   if (!qrcode) throw new Error("二维码组件没有加载，请刷新后重试");

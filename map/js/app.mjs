@@ -1,12 +1,13 @@
 import { buildCollectionLines, filterPlaces, getTagStats, toGeoJSON } from "./data-store.mjs";
 import { loadCloudMapData, loadMapData } from "./api-client.mjs?v=20261210-1";
-import { createContributor } from "./contributor.mjs?v=20261210-1";
 import { createEntryManagement } from "./entry-management.mjs";
 import { createEntryPreview } from "./entry-preview.mjs";
 import { createSearchPanel } from "./search-panel.mjs";
 import { poiSelection } from "./poi-selection.mjs";
 import { createPoiLabelDedup } from "./poi-label-dedup.mjs";
-import { createDataRefreshGate } from "./data-refresh.mjs";
+import { createMapDataLoader } from "./map-data-loader.mjs";
+import { createLazyController } from "./lazy-controller.mjs";
+import { createMapReadiness } from "./map-readiness.mjs";
 import { createMapStyle } from "./map-style.mjs?v=20261012-1";
 import { hidePanel, panelIsOpen, showPanel } from "./panel-motion.mjs";
 import { MAPS, mapIdFromLocation, normalizeMapId, urlForMap } from "./maps.mjs";
@@ -26,8 +27,39 @@ let searchPanel;
 let poiLabelDedup;
 let toastTimer;
 let entryManagement;
+let readiness;
 const deletedEntryIds = new Set();
-const cloudRefresh = createDataRefreshGate(() => state.mapId);
+const dataLoader = createMapDataLoader({
+  loadStatic: loadMapData, loadCloud: loadCloudMapData, getMapId: () => state.mapId,
+  onData: (result, source) => { refreshData(result.data, result.errors); readiness?.dataUpdated(source); },
+  onError: ({ hasData, staticError, cloudError }) => {
+    console.warn("Map data unavailable", cloudError || staticError);
+    showToast(hasData ? "云端评价暂时加载不了，目前仅显示备用地点" : "地点数据暂时加载不了，请稍后刷新重试");
+  }
+});
+const editor = createLazyController({
+  getContext: () => state.mapId,
+  load: async () => {
+    const { createContributor } = await import("./contributor.mjs?v=20261210-2");
+    contributor = createContributor({
+      map, showToast, closeOtherPanels: () => { closePanels(); closeDetails(); }, reloadData,
+      onKeyVerified: (key) => entryManagement.verify(key), getMapId: () => state.mapId,
+      openLocationSearch: () => searchPanel.open("location")
+    });
+    return contributor;
+  },
+  onBusy: (busy) => {
+    $("contribute-button").setAttribute("aria-busy", String(busy));
+    if (!busy && $("toast").textContent === "Loading…") $("toast").hidden = true;
+  },
+  onError: (error) => showToast(error.message || "编辑组件加载失败，请重试")
+});
+
+function openEditor(method, ...args) {
+  if (state.switching) return;
+  if (!contributor) showToast("Loading…");
+  return editor.run(method, ...args);
+}
 
 boot().catch(showFatal);
 
@@ -36,9 +68,9 @@ async function boot() {
     throw new Error("地图运行库没有正确加载");
   }
 
-  const result = await loadMapData(state.mapId);
-  state.data = result.data;
-  state.errors = result.errors;
+  let ready;
+  const mapReady = new Promise((resolve) => { ready = resolve; });
+  void dataLoader.load(state.mapId, { ready: mapReady }).catch(showFatal);
 
   const protocol = new pmtiles.Protocol();
   maplibregl.addProtocol("pmtiles", protocol.tile);
@@ -57,6 +89,8 @@ async function boot() {
     attributionControl: false,
     localIdeographFontFamily: "'PingFang SC', 'Microsoft YaHei', sans-serif"
   });
+  readiness = createMapReadiness(map);
+  map.once("load", () => { $("loading").hidden = true; });
 
   map.on("error", (event) => {
     if (!$('loading').hidden) showFatal(event.error || new Error("地图文件加载失败"));
@@ -73,28 +107,19 @@ async function boot() {
       if (selected && panelIsOpen($("details-panel"))) openDetails(selected);
     },
     onDeleted: (id) => {
-      deletedEntryIds.add(id); cloudRefresh.invalidate();
+      deletedEntryIds.add(id); dataLoader.invalidate();
       const selected = state.selectedId;
       refreshData(withoutDeletedEntries(state.data), state.errors);
       const place = state.data.places.find((p) => p.id === selected);
       if (place) openDetails(place); else { selectPlace(null); closeDetails(); }
     }
   });
-  contributor = createContributor({
-    map,
-    showToast,
-    closeOtherPanels: () => { closePanels(); closeDetails(); },
-    reloadData,
-    onKeyVerified: (key) => entryManagement.verify(key),
-    getMapId: () => state.mapId,
-    openLocationSearch: () => searchPanel.open("location")
-  });
   searchPanel = createSearchPanel({
     map, getMapId: () => state.mapId, getPlaces: () => state.data.places,
     closeOtherPanels: () => { closePanels(); closeDetails(); },
     onSelect: (place, intent) => {
       if (intent === "location") {
-        void contributor.selectSearchResult(place);
+        void openEditor("selectSearchResult", place);
       } else if (place.placeId) {
         selectPlace(place.placeId, true);
         return;
@@ -107,8 +132,7 @@ async function boot() {
   try { const key = sessionStorage.getItem("walking-map-invite"); if (key) void entryManagement.verify(key); } catch {}
   setView(state.view, false);
 
-  $("loading").hidden = true;
-  refreshFromCloud(state.mapId);
+  ready();
 }
 
 function once(target, eventName) {
@@ -160,6 +184,7 @@ function bindMapEvents() {
   });
   map.on("click", async (event) => {
     if (state.switching) return;
+    editor.cancel();
     const features = map.queryRenderedFeatures(event.point, { layers: clickableLayers.filter((id) => map.getLayer(id)) });
     const poi = features.filter((feature) => feature.layer.id === "pois").map(poiSelection).find(Boolean);
     if (contributor?.handleMapClick(event.lngLat, poi)) { selectPlace(null); return; }
@@ -189,7 +214,7 @@ function showPoi(poi) {
   add.textContent = "+"; add.title = "Add"; add.setAttribute("aria-label", `在${poi.title}新增地点`);
   add.addEventListener("click", () => {
     popup?.remove(); popup = null;
-    contributor?.openForPoi(poi);
+    void openEditor("openForPoi", poi);
   });
   content.append(title, add);
   popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10, maxWidth: "240px", className: "place-popup" })
@@ -197,6 +222,7 @@ function showPoi(poi) {
 }
 
 function bindUI() {
+  $("contribute-button").addEventListener("click", () => { void openEditor("toggle"); });
   $("view-button").addEventListener("click", () => setView(state.view === "map" ? "journal" : "map"));
   $("theme-button").addEventListener("click", () => {
     state.theme = state.theme === "warm" ? "night" : "warm";
@@ -214,7 +240,7 @@ function bindUI() {
   bindPanelButton("info-button", "info-panel");
   document.querySelectorAll("[data-close]").forEach((button) => button.addEventListener("click", () => closePanel(button.dataset.close)));
   $("journal-close-button").addEventListener("click", () => setView("map"));
-  $("details-close-button").addEventListener("click", () => closeDetails());
+  $("details-close-button").addEventListener("click", () => { editor.cancel(); closeDetails(); });
   $("clear-filter-button").addEventListener("click", () => {
     state.categories = new Set(["food", "walk"]); state.tags.clear();
     document.querySelectorAll('.category-options input').forEach((input) => { input.checked = true; });
@@ -255,13 +281,16 @@ async function switchMap(nextId, { updateUrl = true } = {}) {
   nextId = normalizeMapId(nextId);
   closeMapSwitch();
   if (nextId === state.mapId || state.switching) return;
-  state.switching = true;
-  cloudRefresh.invalidate();
   writeMapPosition();
+  state.switching = true;
+  dataLoader.invalidate();
+  editor.cancel();
   $("map").classList.add("is-switching");
   try {
-    const result = await loadMapData(nextId);
     state.mapId = nextId;
+    readiness.dataUpdated(null);
+    state.data = { version: 2, places: [], collections: [] };
+    state.errors = [];
     state.categories = new Set(["food", "walk"]);
     state.tags.clear();
     state.activeCollectionId = null;
@@ -272,15 +301,18 @@ async function switchMap(nextId, { updateUrl = true } = {}) {
     map.setMinZoom(config.minZoom);
     map.setMaxBounds(config.bounds);
     const loaded = once(map, "style.load");
+    let ready;
+    const dataReady = new Promise((resolve) => { ready = resolve; });
+    void dataLoader.load(nextId, { ready: dataReady }).catch((error) => showToast(error.message));
     map.setStyle(createMapStyle(state.theme, tileUrlFor(nextId)));
     await loaded;
     addBusinessLayers();
     const saved = readMapPosition();
     map.jumpTo({ center: saved?.center || config.center, zoom: saved?.zoom || config.zoom });
-    replaceData(result.data, result.errors);
+    renderAll();
     renderMapSwitch();
     if (updateUrl) history.pushState({ city: nextId }, "", urlForMap(nextId));
-    refreshFromCloud(nextId);
+    ready();
   } catch (error) {
     showToast(error.message || "地图切换失败");
   } finally {
@@ -303,6 +335,7 @@ function bindPanelButton(buttonId, panelId) {
 }
 
 function closePanels() {
+  editor.cancel();
   ["filter-panel", "collections-panel", "info-panel"].forEach((id) => closePanel(id));
   contributor?.close();
   searchPanel?.close();
@@ -390,7 +423,7 @@ function renderJournal(places) {
     const tags = createMiniTags(place);
     const text = createEntryPreview(place.entries);
     button.append(title, tags, text);
-    button.addEventListener("click", () => selectPlace(place.id, true));
+    button.addEventListener("click", () => { editor.cancel(); selectPlace(place.id, true); });
     $("journal-list").append(button);
   });
 }
@@ -464,7 +497,7 @@ function openDetails(place) {
   addEntry.textContent = "+";
   addEntry.setAttribute("aria-label", "为这个地点新增记录");
   addEntry.title = "为这个地点新增记录";
-  addEntry.addEventListener("click", () => contributor?.openForPlace(place));
+  addEntry.addEventListener("click", () => { void openEditor("openForPlace", place); });
   content.append(title, tags, entries, addEntry);
   if (place.photos.length) {
     const grid = document.createElement("div"); grid.className = "photo-grid";
@@ -505,30 +538,9 @@ function renderErrors() {
   box.textContent = state.errors.length ? state.errors.map((error) => `${error.path}：${error.message}`).join("\n") : "";
 }
 
-function replaceData(data, errors) {
-  state.data = data;
-  state.errors = errors;
-  state.activeCollectionId = null;
-  selectPlace(null);
-  renderAll();
-}
-
 async function reloadData() {
   try { const key = sessionStorage.getItem("walking-map-invite"); if (key) void entryManagement.verify(key); } catch {}
-  const result = await loadMapData(state.mapId);
-  replaceData(result.data, result.errors);
-  refreshFromCloud(state.mapId);
-}
-
-async function refreshFromCloud(mapId) {
-  const isCurrent = cloudRefresh.begin(mapId);
-  try {
-    const result = await loadCloudMapData(mapId);
-    if (!result || !isCurrent()) return;
-    refreshData(result.data, result.errors);
-  } catch (error) {
-    if (isCurrent()) { console.warn("Walking Map API unavailable; keeping static data", error); showToast("云端评价暂时加载不了，目前仅显示备用地点"); }
-  }
+  await dataLoader.load(state.mapId);
 }
 
 function refreshData(data, errors) {
@@ -570,7 +582,7 @@ function readMapPosition() {
   try { const value = JSON.parse(localStorage.getItem(`map-position:${state.mapId}`)); return value?.center?.length === 2 && Number.isFinite(value.zoom) ? value : null; } catch { return null; }
 }
 function writeMapPosition() {
-  if (!map) return;
+  if (!map || state.switching) return;
   const center = map.getCenter(); safeSet(`map-position:${state.mapId}`, JSON.stringify({ center: [center.lng, center.lat], zoom: map.getZoom() }));
 }
 function reducedMotion() { return matchMedia("(prefers-reduced-motion: reduce)").matches; }

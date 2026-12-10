@@ -1,7 +1,7 @@
-import { cancelMobileDraft, contributionEnabled, createMobileDraft, deleteDraftPhoto, draftPhotoUrl, getMobileDraft, requestInvite, submitContribution, submitMobileDraft, updateDraftLocation, uploadDraftPhoto, verifyInvite } from "./api-client.mjs?v=20261015-2";
+import { cancelMobileDraft, contributionEnabled, createMobileDraft, deleteDraftPhoto, draftPhotoUrl, getMobileDraft, requestInvite, submitContribution, submitMobileDraft, updateDraftLocation, uploadDraftPhoto, verifyInvite } from "./api-client.mjs?v=20261210-1";
 import { hidePanel, panelIsOpen, showPanel } from "./panel-motion.mjs";
 import { photoForm, processPhoto } from "./photo-processing.mjs";
-import { drawQr } from "./qr.mjs";
+import { drawQr, loadQrLibrary } from "./qr.mjs?v=20261210-2";
 import { withDraftPrefill } from "./poi-selection.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -23,7 +23,7 @@ export function createContributor({ map, showToast, closeOtherPanels, reloadData
   let autoTitle = "";
   const panel = $("contribute-panel");
 
-  $("contribute-button").addEventListener("click", () => {
+  function toggle() {
     if (!contributionEnabled()) return showToast("投稿入口还没有启用");
     if (panelIsOpen(panel)) return close();
     closeOtherPanels();
@@ -36,7 +36,7 @@ export function createContributor({ map, showToast, closeOtherPanels, reloadData
     restoreKey();
     showPanel(panel);
     if (draftToken) pollDraft(draftToken);
-  });
+  }
   $("contribute-close").addEventListener("click", close);
 
   $("show-key-request-button").addEventListener("click", () => {
@@ -269,7 +269,7 @@ export function createContributor({ map, showToast, closeOtherPanels, reloadData
     const button = $("create-mobile-draft-button"); setBusy(button, true);
     try {
       const result = await ensureDraft();
-      await renderQr(result.url, result.expiresAt); pollDraft(result.token);
+      if (await renderQr(result.url, result.expiresAt)) pollDraft(result.token);
     } catch (error) { showToast(error.message); } finally { setBusy(button, false); }
   });
 
@@ -344,14 +344,20 @@ export function createContributor({ map, showToast, closeOtherPanels, reloadData
   async function renderQr(url, expiresAt) {
     const box = $("mobile-draft-box");
     const canvas = $("mobile-draft-qr");
+    const token = draftToken, mapId = getMapId();
     box.hidden = true;
-    try { drawQr(canvas, url); }
+    try {
+      await loadQrLibrary();
+      if (token !== draftToken || mapId !== getMapId() || mobileHandoff) return false;
+      drawQr(canvas, url);
+    }
     catch (error) { throw new Error(error?.message || "二维码生成失败，请使用 Open 链接"); }
     $("mobile-draft-link").href = url;
     $("mobile-draft-status").textContent = "手机扫码填写";
     $("mobile-draft-expiry").textContent = `有效至 ${new Date(expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
     box.classList.remove("is-complete"); box.hidden = false;
     scrollPanelTo(box);
+    return true;
   }
 
   function scrollPanelTo(element) {
@@ -442,7 +448,7 @@ export function createContributor({ map, showToast, closeOtherPanels, reloadData
     closeKeyRequest();
   }
 
-  return { handleMapClick, openForPlace, openForPoi, selectSearchResult, close };
+  return { toggle, handleMapClick, openForPlace, openForPoi, selectSearchResult, close };
 }
 
 function setBusy(button, busy) {
