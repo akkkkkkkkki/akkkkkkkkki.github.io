@@ -6,7 +6,7 @@ import { withDraftPrefill } from "./poi-selection.mjs";
 
 const $ = (id) => document.getElementById(id);
 
-export function createContributor({ map, showToast, closeOtherPanels, reloadData, getMapId, openLocationSearch }) {
+export function createContributor({ map, showToast, closeOtherPanels, reloadData, getMapId, openLocationSearch, onKeyVerified = () => {} }) {
   let selecting = false;
   let marker = null;
   let accessLevel = null;
@@ -69,6 +69,7 @@ export function createContributor({ map, showToast, closeOtherPanels, reloadData
 
   $("invite-form").addEventListener("submit", async (event) => {
     event.preventDefault();
+    onKeyVerified(null);
     const button = $("verify-key-button");
     setBusy(button, true);
     try {
@@ -78,6 +79,7 @@ export function createContributor({ map, showToast, closeOtherPanels, reloadData
       accessLevel = result.accessLevel;
       displayName = result.displayName;
       try { sessionStorage.setItem("walking-map-invite", key); } catch {}
+      onKeyVerified(key);
       $("contribution-fields").hidden = false;
       $("show-key-request-button").hidden = true;
       $("invite-status").textContent = displayName ? `${displayName} · Verified` : "Verified";
@@ -86,6 +88,7 @@ export function createContributor({ map, showToast, closeOtherPanels, reloadData
     } catch (error) {
       accessLevel = null;
       displayName = null;
+      onKeyVerified(null);
       $("contribution-fields").hidden = true;
       $("show-key-request-button").hidden = false;
       $("invite-status").textContent = error.message;

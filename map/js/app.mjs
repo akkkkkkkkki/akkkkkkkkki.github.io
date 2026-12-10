@@ -1,6 +1,8 @@
 import { buildCollectionLines, filterPlaces, getTagStats, toGeoJSON } from "./data-store.mjs";
-import { loadCloudMapData, loadMapData } from "./api-client.mjs";
-import { createContributor } from "./contributor.mjs?v=20261015-2";
+import { loadCloudMapData, loadMapData } from "./api-client.mjs?v=20261210-1";
+import { createContributor } from "./contributor.mjs?v=20261210-1";
+import { createEntryManagement } from "./entry-management.mjs";
+import { createEntryPreview } from "./entry-preview.mjs";
 import { createSearchPanel } from "./search-panel.mjs";
 import { poiSelection } from "./poi-selection.mjs";
 import { createPoiLabelDedup } from "./poi-label-dedup.mjs";
@@ -23,6 +25,8 @@ let contributor;
 let searchPanel;
 let poiLabelDedup;
 let toastTimer;
+let entryManagement;
+const deletedEntryIds = new Set();
 const cloudRefresh = createDataRefreshGate(() => state.mapId);
 
 boot().catch(showFatal);
@@ -63,11 +67,25 @@ async function boot() {
   addBusinessLayers();
   bindMapEvents();
   bindUI();
+  entryManagement = createEntryManagement({ showToast,
+    onChange: () => {
+      const selected = state.data.places.find((p) => p.id === state.selectedId);
+      if (selected && panelIsOpen($("details-panel"))) openDetails(selected);
+    },
+    onDeleted: (id) => {
+      deletedEntryIds.add(id); cloudRefresh.invalidate();
+      const selected = state.selectedId;
+      refreshData(withoutDeletedEntries(state.data), state.errors);
+      const place = state.data.places.find((p) => p.id === selected);
+      if (place) openDetails(place); else { selectPlace(null); closeDetails(); }
+    }
+  });
   contributor = createContributor({
     map,
     showToast,
     closeOtherPanels: () => { closePanels(); closeDetails(); },
     reloadData,
+    onKeyVerified: (key) => entryManagement.verify(key),
     getMapId: () => state.mapId,
     openLocationSearch: () => searchPanel.open("location")
   });
@@ -86,6 +104,7 @@ async function boot() {
   });
   renderAll();
   renderMapSwitch();
+  try { const key = sessionStorage.getItem("walking-map-invite"); if (key) void entryManagement.verify(key); } catch {}
   setView(state.view, false);
 
   $("loading").hidden = true;
@@ -369,7 +388,7 @@ function renderJournal(places) {
     button.dataset.id = place.id;
     const title = document.createElement("h3"); title.textContent = place.title;
     const tags = createMiniTags(place);
-    const text = document.createElement("p"); text.textContent = place.text;
+    const text = createEntryPreview(place.entries);
     button.append(title, tags, text);
     button.addEventListener("click", () => selectPlace(place.id, true));
     $("journal-list").append(button);
@@ -390,7 +409,7 @@ function selectPlace(id, move = false) {
   const expand = document.createElement("span"); expand.className = "card-expand"; expand.textContent = "↗";
   const title = document.createElement("h3"); title.textContent = place.title;
   const tags = createMiniTags(place);
-  const text = document.createElement("p"); text.textContent = place.text;
+  const text = createEntryPreview(place.entries);
   content.append(expand, title, tags, text);
   content.addEventListener("click", () => openDetails(place));
   popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 14, maxWidth: "240px", className: "place-popup" })
@@ -413,6 +432,8 @@ function openDetails(place) {
   const entries = document.createElement("div"); entries.className = "visit-entries";
   place.entries.forEach((entry) => {
     const wrap = document.createElement("section"); wrap.className = "visit-entry";
+    const deleteButton = entryManagement?.buttonFor(entry);
+    if (deleteButton) wrap.append(deleteButton);
     if (entry.visitedOn) {
       const date = document.createElement("p"); date.className = "visit-entry-date"; date.textContent = entry.visitedOn;
       wrap.append(date);
@@ -493,6 +514,7 @@ function replaceData(data, errors) {
 }
 
 async function reloadData() {
+  try { const key = sessionStorage.getItem("walking-map-invite"); if (key) void entryManagement.verify(key); } catch {}
   const result = await loadMapData(state.mapId);
   replaceData(result.data, result.errors);
   refreshFromCloud(state.mapId);
@@ -505,16 +527,25 @@ async function refreshFromCloud(mapId) {
     if (!result || !isCurrent()) return;
     refreshData(result.data, result.errors);
   } catch (error) {
-    if (isCurrent()) console.warn("Walking Map API unavailable; keeping static data", error);
+    if (isCurrent()) { console.warn("Walking Map API unavailable; keeping static data", error); showToast("云端评价暂时加载不了，目前仅显示备用地点"); }
   }
 }
 
 function refreshData(data, errors) {
   const selectedId = state.selectedId;
-  state.data = data;
+  state.data = withoutDeletedEntries(data);
   state.errors = errors;
   renderAll();
   if (selectedId && state.data.places.some((place) => place.id === selectedId)) selectPlace(selectedId);
+}
+
+function withoutDeletedEntries(data) {
+  const places = data.places.map((p) => {
+    const entries = p.entries.filter((e) => !deletedEntryIds.has(e.id));
+    return { ...p, entries, text: entries.map((e) => e.text).join("\n\n") };
+  }).filter((p) => p.entries.length);
+  const ids = new Set(places.map((p) => p.id));
+  return { ...data, places, collections: data.collections.map((c) => ({ ...c, placeIds: c.placeIds.filter((id) => ids.has(id)) })) };
 }
 
 function showToast(message) {

@@ -11,7 +11,7 @@ export function contributionEnabled() {
 }
 
 export async function loadMapData(mapId = "shanghai", { fetchImpl = fetch } = {}) {
-  const fallbackPath = mapId === "beijing" ? "data/map-data-beijing.json" : "data/map-data.json";
+  const fallbackPath = mapId === "beijing" ? "data/map-static-beijing.json" : "data/map-static-shanghai.json";
   return { ...(await loadAndValidate(fallbackPath, { cache: "no-store" }, fetchImpl)), source: "static" };
 }
 
@@ -22,7 +22,7 @@ export async function loadCloudMapData(mapId = "shanghai", {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const result = await loadAndValidate(`${baseUrl}/v1/map?city=${encodeURIComponent(mapId)}`, { signal: controller.signal }, fetchImpl);
+    const result = await loadAndValidate(`${baseUrl}/v1/map?city=${encodeURIComponent(mapId)}&v=20261210`, { signal: controller.signal, cache: "no-store" }, fetchImpl);
     if (!result.data.places.length && result.errors.length) throw new Error("云端地点数据不完整");
     return { ...result, source: "cloud" };
   } finally {
@@ -33,6 +33,9 @@ export async function loadCloudMapData(mapId = "shanghai", {
 export async function verifyInvite(key) {
   return apiRequest("/v1/invites/verify", { key });
 }
+
+export const listOwnEntries = (key) => apiRequest("/v1/my-entries", { key });
+export const deleteOwnEntry = (key, entryId) => apiRequest("/v1/my-entries/delete", { key, entryId });
 
 export async function submitPlace(key, place) {
   return submitContribution(key, { type: "new_place", place });
@@ -98,7 +101,7 @@ export function draftPhotoUrl(token, photoId, thumbnail = false) {
 }
 
 export function publicPhotoUrl(photo, thumbnail = false) {
-  return `${apiBase}/v1/photos/${encodeURIComponent(photo.id)}${thumbnail ? "/thumb" : ""}`;
+  return `${apiBase}/v1/photos/${encodeURIComponent(photo.id)}${thumbnail ? "/thumb" : ""}?v=20261210`;
 }
 
 async function loadAndValidate(url, init, fetchImpl = fetch) {
