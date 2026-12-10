@@ -10,7 +10,7 @@ import { createDataRefreshGate } from "./data-refresh.mjs";
 import { createMapStyle } from "./map-style.mjs?v=20261012-1";
 import { hidePanel, panelIsOpen, showPanel } from "./panel-motion.mjs";
 import { MAPS, mapIdFromLocation, normalizeMapId, urlForMap } from "./maps.mjs";
-import { publicPhotoUrl } from "./api-client.mjs";
+import { publicPhotoUrl } from "./api-client.mjs?v=20261210-1";
 
 const $ = (id) => document.getElementById(id);
 const state = {
